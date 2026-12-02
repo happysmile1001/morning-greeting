@@ -4,7 +4,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 SIZE = 1080
 OUT = "output"
-MODEL = os.environ.get("GEMINI_TEXT_MODEL", "gemini-flash-latest")
+MODEL = os.environ.get("GEMINI_TEXT_MODEL", "")  # 留空 = 自動挑選
 
 PROMPT = """你是一位擅長東方美學與生活美感的早安圖企劃。
 今天是 {date}（{weekday}）。請依今天的日期與節氣，生成一組全新的早安問候語與無字風景畫面描述。
@@ -18,25 +18,55 @@ PROMPT = """你是一位擅長東方美學與生活美感的早安圖企劃。
 WEEK = "一二三四五六日"
 
 
+def pick_models(client):
+    """向 Google 查詢可用的文字模型，依「新版優先、穩定版優先」排序。"""
+    import re
+    bad = ("image", "tts", "live", "audio", "embedding", "robotics", "computer", "veo", "imagen")
+    found = []
+    for m in client.models.list():
+        name = m.name.replace("models/", "")
+        acts = getattr(m, "supported_actions", None) or []
+        if "generateContent" not in acts or "flash" not in name:
+            continue
+        if any(b in name for b in bad):
+            continue
+        v = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
+        ver = float(v.group(1)) if v else 0
+        unstable = any(k in name for k in ("preview", "exp"))
+        lite = "lite" in name
+        found.append((unstable, -ver, lite, name))
+    found.sort()
+    names = [f[3] for f in found]
+    print("可用模型（依嘗試順序）：", names)
+    return names
+
+
 def get_content():
     from google import genai
     from google.genai import types
     now = datetime.datetime.now(ZoneInfo("Asia/Taipei"))
     prompt = PROMPT.format(date=now.strftime("%Y年%m月%d日"), weekday="星期" + WEEK[now.weekday()])
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+    candidates = [MODEL] if MODEL else []
+    candidates += [n for n in pick_models(client) if n not in candidates]
+    if not candidates:
+        raise RuntimeError("這把金鑰找不到任何可用的文字模型")
+
     last = None
-    for _ in range(3):
+    for name in candidates[:6]:
         try:
             r = client.models.generate_content(
-                model=MODEL, contents=prompt,
+                model=name, contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json"))
             data = json.loads(r.text.strip())
             for k in ("greeting", "caption", "image_prompt"):
                 assert data.get(k), f"缺少欄位 {k}"
+            print("使用模型：", name)
             return data
         except Exception as e:
             last = e
-            print("重試中：", e)
+            print(f"模型 {name} 失敗，換下一個：", str(e)[:200])
     raise last
 
 
